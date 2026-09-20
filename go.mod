@@ -52,6 +52,11 @@ require (
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
 	howett.net/plist v1.0.0
+
+	// chaosblade 集成依赖
+	github.com/chaosblade-io/chaosblade-spec-go v1.8.0
+	github.com/chaosblade-io/chaosblade-exec-os v1.8.0
+	k8s.io/client-go v0.28.0
 )
 
 require (
@@ -95,6 +100,6 @@ require (
 	golang.org/x/tools v0.31.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20230525234030-28d5490b6b19 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
-	k8s.io/apimachinery v0.26.2 // indirect
+	k8s.io/apimachinery v0.28.0 // indirect
 	k8s.io/utils v0.0.0-20221107191617-1a15be271d1d // indirect
 )

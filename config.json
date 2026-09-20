@@ -58,5 +58,5 @@
         "collect_shadow":true,
         "collect_sudo":true
     },
-    "module":["filebeat","node_exporter","hadoop_exporter","switch_exporter","firewall_exporter","gpu_exporter","npu_exporter"]
+    "module":["filebeat","node_exporter","hadoop_exporter","switch_exporter","firewall_exporter","gpu_exporter","npu_exporter","chaos"]
 }

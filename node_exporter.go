@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
+	"github.com/chaolihf/node_exporter/chaos"
 	"github.com/chaolihf/node_exporter/collector"
 	"github.com/chaolihf/node_exporter/exporters/dns"
 	"github.com/chaolihf/node_exporter/exporters/firewall"
@@ -82,6 +83,7 @@ var (
 	enableDnsExporter      bool = false
 	enableTcpExporter      bool = false
 	enableProbeExporter    bool = false
+	enableChaosExporter   bool = false
 )
 
 func newHandler(includeExporterMetrics bool, maxRequests int, logger log.Logger) *handler {
@@ -206,9 +208,11 @@ func initReadConfig() error {
 					enableNpuExporter = true
 				} else if jsonModuleInfo.GetStringValue() == "tcp_exporter" {
 					enableTcpExporter = true
-				} else if jsonModuleInfo.GetStringValue() == "probe_exporter" {
-					enableProbeExporter = true
-				}
+			} else if jsonModuleInfo.GetStringValue() == "probe_exporter" {
+				enableProbeExporter = true
+			} else if jsonModuleInfo.GetStringValue() == "chaos" {
+				enableChaosExporter = true
+			}
 
 			}
 		}
@@ -372,6 +376,14 @@ func Main(fileLogger *zap.Logger) {
 		})
 		probe.SetLogger(logger)
 
+	}
+
+	// 注册 chaos 路由
+	if enableChaosExporter {
+		webConfigFile := *toolkitFlags.WebConfigFile
+		chaosConfig := chaos.LoadConfig(webConfigFile)
+		chaosHandler := chaos.NewHandler(chaosConfig)
+		chaosHandler.RegisterRoutes()
 	}
 
 	tlsconf := &tls.Config{
