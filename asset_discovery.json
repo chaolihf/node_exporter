@@ -1,0 +1,41 @@
+{
+  "enabled": true,
+  "incrementalCollection": true,
+  "components": [
+    {
+      "name": "nginx",
+      "commandPatterns": ["/usr/sbin/nginx", "nginx"],
+      "description": "Nginx Web 服务器"
+    },
+    {
+      "name": "telepg",
+      "commandPatterns": ["telepg", "postgres"],
+      "description": "TelePG 数据库"
+    },
+    {
+      "name": "teledb",
+      "commandPatterns": ["teledb", "mysqld"],
+      "description": "TeleDB 数据库"
+    },
+    {
+      "name": "zk",
+      "commandPatterns": ["zookeeper", "QuorumPeerMain", "zkServer"],
+      "description": "ZooKeeper 分布式协调服务"
+    },
+    {
+      "name": "redis",
+      "commandPatterns": ["redis-server", "redis"],
+      "description": "Redis 内存数据库"
+    },
+    {
+      "name": "doris",
+      "commandPatterns": ["doris", "DorisBE", "DorisFE", "apache-doris"],
+      "description": "Apache Doris 数据分析数据库"
+    }
+  ],
+  "outputSettings": {
+    "metricName": "node_asset_process",
+    "includeFullProcessInfo": false,
+    "minProcessCount": 1
+  }
+}

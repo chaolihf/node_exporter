@@ -17,7 +17,7 @@ import (
 )
 
 /*
-保存的进程信息,processType为0表示全量进程，为1表示指定进程
+保存的进程信息，processType 为 0 表示全量进程，为 1 表示指定进程
 */
 type ProcessInfo struct {
 	command      string
@@ -39,6 +39,7 @@ type ProcessInfo struct {
 	writeCount   int64
 	writeSpeed   float64
 	status       string
+	component    string // 匹配的组件名称（资产发现使用）
 }
 
 type DesignedProcessInfo struct {
@@ -65,7 +66,7 @@ type DesignedProcessInfo struct {
 }
 
 /*
-定义Process收集类,enable为0表示不做采集，1表示全量采集，2表示指定进程采集，3表示全量+指定进程；designedType表示采集方式，false表示指定进程不做新老进程比较，true表示只返回变化较大的指定进程
+定义 Process 收集类，enable 为 0 表示不做采集，1 表示全量采集，2 表示指定进程采集，3 表示全量 + 指定进程；designedType 表示采集方式，false 表示指定进程不做新老进程比较，true 表示只返回变化较大的指定进程
 */
 type ProcessCollector struct {
 	interval                int
@@ -84,6 +85,11 @@ type ProcessCollector struct {
 	enable                  int
 	designedType            bool
 	commandMap              map[string]string
+
+	// 资产发现相关
+	assetDiscoveryConfig *AssetDiscoveryConfig
+	lastAssetProcesses   []ProcessInfo // 上次采集的资产进程列表
+	lastAssetCollectTime int64         // 上次资产采集时间
 }
 
 var processMap map[int32]*process.Process
@@ -128,39 +134,57 @@ func newProcessCollector(g_logger log.Logger) (Collector, error) {
 				processObjectId := processObjectIds[i]
 				commandMap[command] = processObjectId
 			}
+
+			// 加载资产发现配置（与 config.json 同级目录）
+			assetConfigPath := "asset_discovery.json"
+			assetConfig, err := NewAssetDiscoveryConfig(assetConfigPath)
+			if err != nil {
+				logger.Log("资产发现配置加载失败，使用默认配置", "error", err)
+				assetConfig = getDefaultAssetDiscoveryConfig()
+			}
+
 			return &ProcessCollector{
-				interval:            jsonProcessInfo.GetInt("interval"),
-				cpuInterval:         jsonConfigInfos.GetLong("cpuInterval"),
-				lastCollectTime:     0,
-				lastFullCollectTime: 0,
-				cpuOffset:           jsonProcessInfo.GetInt("cpuOffset"),
-				memoryOffset:        jsonProcessInfo.GetInt("memoryOffset"),
-				ioSpeedPerSecond:    jsonProcessInfo.GetInt("ioSpeedPerSecond"),
-				openFileOffset:      jsonProcessInfo.GetInt("openFileOffset"),
-				threadOffset:        jsonProcessInfo.GetInt("threadOffset"),
-				localLog:            jsonProcessInfo.GetBool("localLog"),
-				enable:              jsonProcessInfo.GetInt("enable"),
-				designedType:        jsonProcessInfo.GetBool("designedType"),
-				designed:            commands,
-				commandMap:          commandMap,
+				interval:             jsonProcessInfo.GetInt("interval"),
+				cpuInterval:          jsonConfigInfos.GetLong("cpuInterval"),
+				lastCollectTime:      0,
+				lastFullCollectTime:  0,
+				cpuOffset:            jsonProcessInfo.GetInt("cpuOffset"),
+				memoryOffset:         jsonProcessInfo.GetInt("memoryOffset"),
+				ioSpeedPerSecond:     jsonProcessInfo.GetInt("ioSpeedPerSecond"),
+				openFileOffset:       jsonProcessInfo.GetInt("openFileOffset"),
+				threadOffset:         jsonProcessInfo.GetInt("threadOffset"),
+				localLog:             jsonProcessInfo.GetBool("localLog"),
+				enable:               jsonProcessInfo.GetInt("enable"),
+				designedType:         jsonProcessInfo.GetBool("designedType"),
+				designed:             commands,
+				commandMap:           commandMap,
+				assetDiscoveryConfig: assetConfig,
+				lastAssetProcesses:   nil,
+				lastAssetCollectTime: 0,
 			}, nil
 		}
 	}
+	// 加载默认资产发现配置
+	assetConfig := getDefaultAssetDiscoveryConfig()
+
 	return &ProcessCollector{
-		interval:            86400,
-		cpuInterval:         5,
-		lastCollectTime:     0,
-		lastFullCollectTime: 0,
-		cpuOffset:           30,
-		memoryOffset:        200000000,
-		ioSpeedPerSecond:    5000000,
-		openFileOffset:      100,
-		threadOffset:        30,
-		localLog:            true,
-		enable:              1,
-		designedType:        false,
-		designed:            nil,
-		commandMap:          nil,
+		interval:             86400,
+		cpuInterval:          5,
+		lastCollectTime:      0,
+		lastFullCollectTime:  0,
+		cpuOffset:            30,
+		memoryOffset:         200000000,
+		ioSpeedPerSecond:     5000000,
+		openFileOffset:       100,
+		threadOffset:         30,
+		localLog:             true,
+		enable:               1,
+		designedType:         false,
+		designed:             nil,
+		commandMap:           nil,
+		assetDiscoveryConfig: assetConfig,
+		lastAssetProcesses:   nil,
+		lastAssetCollectTime: 0,
 	}, nil
 }
 
@@ -686,120 +710,386 @@ get all process and sort by pid
 */
 func getAllProcess(ch chan<- prometheus.Metric, collector *ProcessCollector, isSendAll bool) ([]ProcessInfo, []DesignedProcessInfo, error) {
 	collecType := collector.enable
-	//判断操作类型,enable为0表示不做采集，1表示全量采集，2表示指定进程采集，3表示全量+指定进程
+	//判断操作类型，enable 为 0 表示不做采集，1 表示全量采集，2 表示指定进程采集，3 表示全量 + 指定进程
+
+	// 情况 0：进程采集禁用，但资产发现可能启用
 	if collecType == 0 {
+		if collector.assetDiscoveryConfig.IsEnabled() {
+			return collector.collectAssetDiscoveryOnly(ch, isSendAll)
+		}
 		return nil, nil, nil
+	}
+
+	// 情况 1/2/3：正常进程采集流程
+	allProcess, err := process.Processes()
+	if err != nil {
+		logger.Log(err.Error())
+		return nil, nil, err
+	}
+
+	var newProcesses []ProcessInfo
+	var designedProcessResult []DesignedProcessInfo
+
+	// 根据模式处理
+	if collecType == 1 {
+		// 全量采集模式
+		newProcesses = collector.collectAllProcesses(allProcess)
+		if collector.assetDiscoveryConfig.IsEnabled() {
+			// 提取资产进程并输出
+			assetProcesses := collector.extractAssetProcesses(newProcesses)
+			collector.emitAssetMetrics(ch, assetProcesses, isSendAll)
+		}
+		return newProcesses, nil, nil
+	} else if collecType == 2 {
+		// 指定进程模式
+		designedProcessResult = collector.collectDesignedProcesses(allProcess)
+		if collector.assetDiscoveryConfig.IsEnabled() {
+			// 从指定进程中提取资产信息
+			assetProcesses := collector.convertToAssetProcesses(designedProcessResult)
+			collector.emitAssetMetrics(ch, assetProcesses, isSendAll)
+		}
+		return nil, designedProcessResult, nil
 	} else {
-		//根据pid从小到大排序获取所有进程信息
-		allProcess, err := process.Processes()
-		if err != nil {
-			logger.Log(err.Error())
-			return nil, nil, err
+		// 全量 + 指定进程模式
+		newProcesses = collector.collectAllProcesses(allProcess)
+		designedProcessResult = collector.extractDesignedFromAll(newProcesses)
+
+		if collector.assetDiscoveryConfig.IsEnabled() {
+			assetProcesses := collector.extractAssetProcesses(newProcesses)
+			collector.emitAssetMetrics(ch, assetProcesses, isSendAll)
+		}
+		return newProcesses, designedProcessResult, nil
+	}
+}
+
+/*
+采集所有进程（复用现有逻辑）
+*/
+func (collector *ProcessCollector) collectAllProcesses(allProcess []*process.Process) []ProcessInfo {
+	newProcesses := make([]ProcessInfo, 0, len(allProcess))
+
+	for _, p := range allProcess {
+		processPid := p.Pid
+		mu.Lock()
+		if oldProcess, ok := processMap[processPid]; ok {
+			processInfo, lastProcess := getProccessInfo(oldProcess)
+			processMap[processPid] = lastProcess
+			mu.Unlock()
+
+			// 资产发现标记
+			if collector.assetDiscoveryConfig.IsEnabled() {
+				processInfo.component = collector.assetDiscoveryConfig.FindComponentByCommand(processInfo.command)
+			}
+
+			newProcesses = append(newProcesses, processInfo)
 		} else {
-			if collecType == 1 {
-				newProcesses := []ProcessInfo{}
-				for _, process1 := range allProcess {
-					//获取当前新进程的PID
-					processPid := process1.Pid
-					mu.Lock()
-					if oldProcess, ok := processMap[processPid]; ok {
-						processInfo, lastProcess := getProccessInfo(oldProcess)
-						newProcesses = append(newProcesses, processInfo)
-						processMap[processPid] = lastProcess
-					} else {
-						processInfo, lastProcess := getProccessInfo(process1)
-						newProcesses = append(newProcesses, processInfo)
-						processMap[processPid] = lastProcess
-					}
-					mu.Unlock()
+			processInfo, lastProcess := getProccessInfo(p)
+			processMap[processPid] = lastProcess
+			mu.Unlock()
+
+			// 资产发现标记
+			if collector.assetDiscoveryConfig.IsEnabled() {
+				processInfo.component = collector.assetDiscoveryConfig.FindComponentByCommand(processInfo.command)
+			}
+
+			newProcesses = append(newProcesses, processInfo)
+		}
+	}
+
+	return newProcesses
+}
+
+/*
+采集指定进程（复用现有逻辑）
+*/
+func (collector *ProcessCollector) collectDesignedProcesses(allProcess []*process.Process) []DesignedProcessInfo {
+	designedProcessResult := []DesignedProcessInfo{}
+	commands := collector.designed
+
+	if commands != nil {
+		for _, designedCommand := range commands {
+			for _, p := range allProcess {
+				command, err := p.Cmdline()
+				if err != nil {
+					logger.Log("process command retrieval error")
+					continue
 				}
-				return newProcesses, nil, nil
-			} else if collecType == 2 {
-				designedProcessResult := []DesignedProcessInfo{}
-				commands := collector.designed
-				//判断是否指定进程
-				if commands != nil {
-					for _, designedCommand := range commands {
-						// 遍历每个进程名称，根据pid顺序进行遍历
-						for _, p := range allProcess {
-							command, err := p.Cmdline()
-							if err != nil {
-								logger.Log("process command retrieval error")
-							}
-							// 检查进程名称是否匹配
-							if strings.Contains(command, designedCommand) {
-								processPid := p.Pid
-								if processMap != nil {
-									mu.Lock()
-									if _, ok := processMap[processPid]; ok {
-										p = processMap[processPid]
-										processInfo, lastProcess := getDesignedProccessInfo(p, collector, designedCommand)
-										designedProcessResult = append(designedProcessResult, processInfo)
-										processMap[processPid] = lastProcess
-									} else {
-										processInfo, lastProcess := getDesignedProccessInfo(p, collector, designedCommand)
-										designedProcessResult = append(designedProcessResult, processInfo)
-										processMap[processPid] = lastProcess
-									}
-									mu.Unlock()
-								} else {
-									mu.Lock()
-									processMap = make(map[int32]*process.Process)
-									processInfo, lastProcess := getDesignedProccessInfo(p, collector, designedCommand)
-									designedProcessResult = append(designedProcessResult, processInfo)
-									processMap[processPid] = lastProcess
-									mu.Unlock()
-								}
-							}
-						}
-					}
-					return nil, designedProcessResult, nil
-				} else {
-					return nil, nil, nil
-				}
-			} else {
-				newProcesses := []ProcessInfo{}
-				for _, process1 := range allProcess {
-					processPid := process1.Pid
-					//若该pid存在于先前的map中
-					if _, ok := processMap[processPid]; ok {
+				if strings.Contains(command, designedCommand) {
+					processPid := p.Pid
+					if processMap != nil {
 						mu.Lock()
-						//根据pid获取进程
-						process1 = processMap[processPid]
-						processInfo, lastProcess := getProccessInfo(process1)
-						newProcesses = append(newProcesses, processInfo)
-						processMap[processPid] = lastProcess
+						if _, ok := processMap[processPid]; ok {
+							p = processMap[processPid]
+							processInfo, lastProcess := getDesignedProccessInfo(p, collector, designedCommand)
+							designedProcessResult = append(designedProcessResult, processInfo)
+							processMap[processPid] = lastProcess
+						} else {
+							processInfo, lastProcess := getDesignedProccessInfo(p, collector, designedCommand)
+							designedProcessResult = append(designedProcessResult, processInfo)
+							processMap[processPid] = lastProcess
+						}
 						mu.Unlock()
 					} else {
-						processInfo, lastProcess := getProccessInfo(process1)
-						newProcesses = append(newProcesses, processInfo)
 						mu.Lock()
+						processMap = make(map[int32]*process.Process)
+						processInfo, lastProcess := getDesignedProccessInfo(p, collector, designedCommand)
+						designedProcessResult = append(designedProcessResult, processInfo)
 						processMap[processPid] = lastProcess
 						mu.Unlock()
 					}
-				}
-				designedProcessResult := []DesignedProcessInfo{}
-				designedCommands := collector.designed
-				//判断是否指定进程
-				if designedCommands != nil {
-					for _, designedCommand := range designedCommands {
-						// 遍历每个进程名称
-						for _, p := range newProcesses {
-							command := p.command
-							// 检查进程名称是否匹配
-							if strings.Contains(command, designedCommand) {
-								designedP := appendDesigned(p, collector, designedCommand)
-								designedProcessResult = append(designedProcessResult, designedP)
-							}
-						}
-					}
-					return newProcesses, designedProcessResult, nil
-				} else {
-					return newProcesses, nil, nil
 				}
 			}
 		}
 	}
+
+	return designedProcessResult
+}
+
+/*
+从全量数据中提取指定进程
+*/
+func (collector *ProcessCollector) extractDesignedFromAll(allProcesses []ProcessInfo) []DesignedProcessInfo {
+	designedProcessResult := []DesignedProcessInfo{}
+	designedCommands := collector.designed
+
+	if designedCommands != nil {
+		for _, designedCommand := range designedCommands {
+			for _, p := range allProcesses {
+				command := p.command
+				if strings.Contains(command, designedCommand) {
+					designedP := appendDesigned(p, collector, designedCommand)
+					designedProcessResult = append(designedProcessResult, designedP)
+				}
+			}
+		}
+	}
+
+	return designedProcessResult
+}
+
+/*
+比较资产进程列表获取增量变化信息
+只对比 PID 的变化（新增、删除），不对比性能指标变化
+@return 新增的资产进程，删除的资产进程，完整的资产进程列表
+*/
+func getChangedAssetProcesses(collector *ProcessCollector, newProcesses []ProcessInfo) ([]ProcessInfo, []ProcessInfo, []ProcessInfo) {
+	var (
+		addedProcesses   []ProcessInfo
+		deletedProcesses []ProcessInfo
+		allProcessesArr  []ProcessInfo
+	)
+
+	oldProcesses := collector.lastAssetProcesses
+
+	// 按 PID 排序（确保对比顺序一致）
+	sort.Slice(oldProcesses, func(i, j int) bool {
+		return oldProcesses[i].pid < oldProcesses[j].pid
+	})
+	sort.Slice(newProcesses, func(i, j int) bool {
+		return newProcesses[i].pid < newProcesses[j].pid
+	})
+
+	oldIndex := 0
+	newIndex := 0
+
+	// 双指针对比
+	for oldIndex < len(oldProcesses) && newIndex < len(newProcesses) {
+		oldPID := oldProcesses[oldIndex].pid
+		newPID := newProcesses[newIndex].pid
+
+		if oldPID == newPID {
+			// PID 相同，进程仍存在
+			allProcessesArr = append(allProcessesArr, newProcesses[newIndex])
+			oldIndex++
+			newIndex++
+		} else if oldPID < newPID {
+			// 老进程存在，新进程不存在 → 删除
+			deletedProcesses = append(deletedProcesses, oldProcesses[oldIndex])
+			oldIndex++
+		} else {
+			// 新进程存在，老进程不存在 → 新增
+			addedProcesses = append(addedProcesses, newProcesses[newIndex])
+			allProcessesArr = append(allProcessesArr, newProcesses[newIndex])
+			newIndex++
+		}
+	}
+
+	// 处理剩余的老进程（已删除）
+	for oldIndex < len(oldProcesses) {
+		deletedProcesses = append(deletedProcesses, oldProcesses[oldIndex])
+		oldIndex++
+	}
+
+	// 处理剩余的新进程（新增）
+	for newIndex < len(newProcesses) {
+		addedProcesses = append(addedProcesses, newProcesses[newIndex])
+		allProcessesArr = append(allProcessesArr, newProcesses[newIndex])
+		newIndex++
+	}
+
+	return addedProcesses, deletedProcesses, allProcessesArr
+}
+
+/*
+输出资产指标（支持增量模式）
+isSendAll: true=全量输出，false=增量输出
+配置优先级：isSendAll 参数 > incrementalCollection 配置
+*/
+func (collector *ProcessCollector) emitAssetMetrics(ch chan<- prometheus.Metric, processes []ProcessInfo, isSendAll bool) {
+	if !collector.assetDiscoveryConfig.IsEnabled() {
+		return
+	}
+
+	// 获取增量采集配置（默认 true）
+	incrementalCollection := collector.assetDiscoveryConfig.OutputSettings.IncrementalCollection
+	// 如果参数强制指定全量，则覆盖配置
+	if isSendAll {
+		incrementalCollection = false
+	}
+
+	var addedProcesses, deletedProcesses, allProcesses []ProcessInfo
+
+	if !incrementalCollection {
+		// 全量输出模式：输出所有资产进程
+		for _, p := range processes {
+			if p.component == "" {
+				continue
+			}
+			metric := collector.createAssetMetric(&p, DT_All)
+			ch <- metric
+		}
+		allProcesses = processes
+	} else {
+		// 增量输出模式：只输出变化的资产进程
+		addedProcesses, deletedProcesses, allProcesses = getChangedAssetProcesses(collector, processes)
+
+		// 输出新增的资产
+		for _, p := range addedProcesses {
+			metric := collector.createAssetMetric(&p, DT_Add)
+			ch <- metric
+		}
+
+		// 输出删除的资产
+		for _, p := range deletedProcesses {
+			metric := collector.createAssetMetric(&p, DT_Delete)
+			ch <- metric
+		}
+	}
+
+	// 更新状态
+	collector.lastAssetProcesses = allProcesses
+	collector.lastAssetCollectTime = time.Now().Unix()
+
+	// 输出资产发现状态指标（只表示采集是否成功，1=成功，0=失败）
+	ch <- createSuccessMetric("assetDiscovery", 1)
+}
+
+/*
+创建资产指标
+metricType: 0=全量，1=新增，2=变更，3=删除
+*/
+func (collector *ProcessCollector) createAssetMetric(item *ProcessInfo, metricType int) prometheus.Metric {
+	var tags = make(map[string]string)
+	tags["component"] = sanitizeUTF8(item.component)
+	tags["pid"] = fmt.Sprintf("%d", item.pid)
+	tags["command"] = sanitizeUTF8(item.command)
+	tags["name"] = sanitizeUTF8(item.name)
+	tags["username"] = sanitizeUTF8(item.username)
+
+	metricDesc := prometheus.NewDesc(
+		collector.assetDiscoveryConfig.OutputSettings.MetricName,
+		"Discovered asset process",
+		nil,
+		tags,
+	)
+
+	// 指标值使用 metricType（0=全量，1=新增，2=变更，3=删除）
+	metric := prometheus.MustNewConstMetric(metricDesc, prometheus.GaugeValue, float64(metricType))
+	return metric
+}
+
+/*
+仅在资产发现启用时采集（enable=0 模式）
+*/
+func (collector *ProcessCollector) collectAssetDiscoveryOnly(ch chan<- prometheus.Metric, isSendAll bool) ([]ProcessInfo, []DesignedProcessInfo, error) {
+	allProcess, err := process.Processes()
+	if err != nil {
+		logger.Log("资产发现：获取进程列表失败", "error", err)
+		return nil, nil, err
+	}
+
+	// 快速扫描所有进程，只提取资产相关信息
+	assetProcesses := make([]ProcessInfo, 0)
+
+	for _, p := range allProcess {
+		// 快速 cmdline 读取（性能优化）
+		cmdline, err := p.Cmdline()
+		if err != nil {
+			continue
+		}
+
+		// 检查是否匹配组件
+		component := collector.assetDiscoveryConfig.FindComponentByCommand(cmdline)
+		if component == "" {
+			continue
+		}
+
+		// 只收集必要信息（性能优化）
+		processInfo := ProcessInfo{
+			pid:       p.Pid,
+			command:   cmdline,
+			component: component,
+		}
+
+		// 可选：填充完整信息
+		if collector.assetDiscoveryConfig.OutputSettings.IncludeFullProcessInfo {
+			processInfo, _ = getProccessInfo(p)
+			processInfo.component = component
+		}
+
+		assetProcesses = append(assetProcesses, processInfo)
+	}
+
+	// 输出资产指标
+	collector.emitAssetMetrics(ch, assetProcesses, isSendAll)
+
+	return nil, nil, nil
+}
+
+/*
+从全量进程中提取资产进程
+*/
+func (collector *ProcessCollector) extractAssetProcesses(processes []ProcessInfo) []ProcessInfo {
+	assetProcesses := make([]ProcessInfo, 0)
+
+	for _, p := range processes {
+		if p.component != "" {
+			assetProcesses = append(assetProcesses, p)
+		}
+	}
+
+	return assetProcesses
+}
+
+/*
+将 DesignedProcessInfo 转换为 ProcessInfo
+*/
+func (collector *ProcessCollector) convertToAssetProcesses(designed []DesignedProcessInfo) []ProcessInfo {
+	result := make([]ProcessInfo, len(designed))
+	for i, d := range designed {
+		result[i] = ProcessInfo{
+			pid:       d.pid,
+			command:   d.command,
+			component: collector.assetDiscoveryConfig.FindComponentByCommand(d.command),
+			cpu:       d.cpu,
+			rss:       d.rss,
+			vms:       d.vms,
+			username:  d.username,
+			name:      d.name,
+			exec:      d.exec,
+		}
+	}
+	return result
 }
 
 /*
