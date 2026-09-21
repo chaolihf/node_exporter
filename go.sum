@@ -28,8 +28,6 @@ github.com/chaolihf/mind-cluster v0.0.5-beta h1:1MlB8XPdcATLjkAxrPW+IAACQpoSeNjB
 github.com/chaolihf/mind-cluster v0.0.5-beta/go.mod h1:+RxeEcA/4EyFxhhIXdFxbalhqGjzwuSUhpAERc0ZQHw=
 github.com/chaolihf/udpgo v0.0.14 h1:EBLV4JVMQOSvo6/MHjmXxgHDvWcObrn0tnlatIac+gQ=
 github.com/chaolihf/udpgo v0.0.14/go.mod h1:+MgC8ewxYznU81AmQqGz7Xp5X1M27AJEN4WKjBM9kkw=
-github.com/chaosblade-io/chaosblade-spec-go v1.8.0 h1:UtwBZCXUJMAtqlmUrfTwmzolxfdnY02Itz1o84Ua0b4=
-github.com/chaosblade-io/chaosblade-spec-go v1.8.0/go.mod h1:xxkKn6Ve25MmqX1vWp1/swl4g+o0rJP1Rkp2ph3DzT8=
 github.com/cilium/ebpf v0.11.0 h1:V8gS/bTCCjX9uUnkUFUpPsksM8n1lXBAvHcpiFk1X2Y=
 github.com/cilium/ebpf v0.11.0/go.mod h1:WE7CZAnqOL2RouJ4f1uyNhqr2P4CCvXFIqdRDUgWsVs=
 github.com/coreos/go-systemd/v22 v22.5.0 h1:RrqgGjYQKalulkV8NGVIfkXQf6YYmOyiJKk8iXXhfZs=

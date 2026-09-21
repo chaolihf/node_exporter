@@ -1,6 +1,6 @@
 module github.com/chaolihf/node_exporter
 
-go 1.25
+go 1.24.2
 
 require (
 	github.com/NVIDIA/go-nvml v0.12.4-1
@@ -13,9 +13,6 @@ require (
 	github.com/chaolihf/gopsutil v0.0.4
 	github.com/chaolihf/mind-cluster v0.0.5-beta
 	github.com/chaolihf/udpgo v0.0.14
-
-	// chaosblade 集成依赖
-	github.com/chaosblade-io/chaosblade-spec-go v1.8.0
 	github.com/coreos/go-systemd/v22 v22.5.0
 	github.com/dennwc/btrfs v0.0.0-20230312211831-a1f570bd01a1
 	github.com/ema/qdisc v1.0.0
@@ -55,6 +52,10 @@ require (
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
 	howett.net/plist v1.0.0
+
+	// chaosblade 集成依赖（待 Go 升级到 1.25+ 后取消注释）
+	// github.com/chaosblade-io/chaosblade-spec-go v1.8.0
+	// github.com/chaosblade-io/chaosblade-exec-os v1.8.0
 	k8s.io/client-go v0.28.0
 )
 
