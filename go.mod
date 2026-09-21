@@ -1,6 +1,6 @@
 module github.com/chaolihf/node_exporter
 
-go 1.24.2
+go 1.25
 
 require (
 	github.com/NVIDIA/go-nvml v0.12.4-1
@@ -13,6 +13,9 @@ require (
 	github.com/chaolihf/gopsutil v0.0.4
 	github.com/chaolihf/mind-cluster v0.0.5-beta
 	github.com/chaolihf/udpgo v0.0.14
+
+	// chaosblade 集成依赖
+	github.com/chaosblade-io/chaosblade-spec-go v1.8.0
 	github.com/coreos/go-systemd/v22 v22.5.0
 	github.com/dennwc/btrfs v0.0.0-20230312211831-a1f570bd01a1
 	github.com/ema/qdisc v1.0.0
@@ -52,10 +55,6 @@ require (
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
 	howett.net/plist v1.0.0
-
-	// chaosblade 集成依赖（待 Go 升级到 1.25+ 后取消注释）
-	// github.com/chaosblade-io/chaosblade-spec-go v1.8.0
-	// github.com/chaosblade-io/chaosblade-exec-os v1.8.0
 	k8s.io/client-go v0.28.0
 )
 
@@ -102,10 +101,9 @@ require (
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
 	github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 // indirect
 	github.com/rogpeppe/go-internal v1.11.0 // indirect
-	github.com/shirou/gopsutil v3.21.11+incompatible // indirect
 	github.com/shoenig/go-m1cpu v0.1.6 // indirect
 	github.com/siebenmann/go-kstat v0.0.0-20210513183136-173c9b0a9973 // indirect
-	github.com/sirupsen/logrus v1.7.0 // indirect
+	github.com/sirupsen/logrus v1.8.1 // indirect
 	github.com/smartystreets/assertions v0.0.0-20180927180507-b2de0cb4f26d // indirect
 	github.com/spf13/pflag v1.0.5 // indirect
 	github.com/tklauser/go-sysconf v0.3.13 // indirect

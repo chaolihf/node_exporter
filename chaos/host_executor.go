@@ -1,16 +1,23 @@
 package chaos
 
 import (
+	"context"
 	"fmt"
+	"os/exec"
+	"path"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/chaosblade-io/chaosblade-spec-go/spec"
+	"github.com/chaosblade-io/chaosblade-spec-go/util"
 )
 
 // HostExecutor 主机故障执行器
-// 封装 chaosblade-exec-os 的 Executor，进程内调用，不依赖 blade CLI 二进制
+// 参考 chaosblade 主仓库 exec/os/executor.go 实现
+// 通过调用 bin/chaos_os 子进程执行故障注入和恢复
 type HostExecutor struct {
-	mu       sync.Mutex
-	executor interface{} // 待 Go 升级到 1.25+ 后改为 spec.Executor
+	mu sync.Mutex
 }
 
 // NewHostExecutor 创建主机故障执行器
@@ -24,23 +31,12 @@ func (e *HostExecutor) Create(req CreateRequest) (string, error) {
 	defer e.mu.Unlock()
 
 	uid := generateUID()
-	executor := e.getExecutor()
-	if executor == nil {
-		return uid, fmt.Errorf("host executor not activated: requires Go 1.25+ and chaosblade-exec-os dependency")
-	}
+	ctx := context.WithValue(context.Background(), spec.Uid, uid)
 
-	// 以下代码待 Go 升级到 1.25+ 后激活
-	// executor.SetChannel(channel.NewLocalChannel())
-	// ctx := context.WithValue(context.Background(), spec.Uid, uid)
-	// expModel := &spec.ExpModel{
-	// 	Target:      req.Target,
-	// 	ActionName:  req.Action,
-	// 	ActionFlags: req.Flags,
-	// }
-	// response := executor.Exec(uid, ctx, expModel)
-	// if !response.Success {
-	// 	return uid, fmt.Errorf("create failed: %s", response.Err)
-	// }
+	response := e.exec(uid, ctx, req, false)
+	if !response.Success {
+		return uid, fmt.Errorf("create failed: %s", response.Err)
+	}
 	return uid, nil
 }
 
@@ -49,37 +45,67 @@ func (e *HostExecutor) Destroy(uid string, req CreateRequest) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	executor := e.getExecutor()
-	if executor == nil {
-		return fmt.Errorf("host executor not activated: requires Go 1.25+ and chaosblade-exec-os dependency")
-	}
+	ctx := spec.SetDestroyFlag(context.Background(), uid)
+	ctx = context.WithValue(ctx, spec.Uid, uid)
 
-	// 以下代码待 Go 升级到 1.25+ 后激活
-	// executor.SetChannel(channel.NewLocalChannel())
-	// ctx := spec.SetDestroyFlag(context.Background(), uid)
-	// ctx = context.WithValue(ctx, spec.Uid, uid)
-	// expModel := &spec.ExpModel{
-	// 	Target:      req.Target,
-	// 	ActionName:  req.Action,
-	// 	ActionFlags: req.Flags,
-	// }
-	// response := executor.Exec(uid, ctx, expModel)
-	// if !response.Success {
-	// 	return fmt.Errorf("destroy failed: %s", response.Err)
-	// }
+	response := e.exec(uid, ctx, req, true)
+	if !response.Success {
+		return fmt.Errorf("destroy failed: %s", response.Err)
+	}
 	return nil
 }
 
-// getExecutor 获取执行器实例
-// 待 Go 升级到 1.25+ 后取消注释 import chaosblade-exec-os 并激活
-func (e *HostExecutor) getExecutor() interface{} {
-	if e.executor != nil {
-		return e.executor
+// exec 执行故障注入或恢复
+// 参考 chaosblade exec/os/executor.go 的 Exec() 方法
+func (e *HostExecutor) exec(uid string, ctx context.Context, req CreateRequest, isDestroy bool) *spec.Response {
+	var mode string
+	if isDestroy {
+		mode = spec.Destroy
+	} else {
+		mode = spec.Create
 	}
-	// 延迟加载：实际实现中通过 import osexec "github.com/chaosblade-io/chaosblade-exec-os/exec"
-	// 然后 osexec.NewExecutor() 获取
-	// 当前为框架代码，待 go.mod 依赖添加后激活
-	return nil
+
+	// 构造命令参数
+	argsArray := []string{mode, req.Target, req.Action, fmt.Sprintf("--uid=%s", uid)}
+	for k, v := range req.Flags {
+		if v == "" || k == "timeout" {
+			continue
+		}
+		argsArray = append(argsArray, fmt.Sprintf("--%s=%s", k, v))
+	}
+
+	// 获取 chaos_os 二进制路径
+	chaosOsBin := path.Join(util.GetProgramPath(), "bin", spec.ChaosOsBin)
+	command := exec.CommandContext(ctx, chaosOsBin, argsArray...)
+
+	// 悬挂型实验（如 CPU 满载）：启动后立即返回 PID
+	if req.isProcessHang() && !isDestroy {
+		if err := command.Start(); err != nil {
+			return spec.ReturnFail(spec.OsCmdExecFailed,
+				fmt.Sprintf("create experiment command start failed, %v", err))
+		}
+		command.SysProcAttr = &syscall.SysProcAttr{}
+		return spec.ReturnSuccess(command.Process.Pid)
+	}
+
+	// 普通实验：同步执行，解析 JSON 响应
+	output, err := command.CombinedOutput()
+	outMsg := string(output)
+	if err != nil {
+		return spec.ReturnFail(spec.OsCmdExecFailed,
+			fmt.Sprintf("command exec failed, %s", err.Error()))
+	}
+	return spec.Decode(outMsg, nil)
+}
+
+// isProcessHang 判断是否为悬挂型实验
+func (r CreateRequest) isProcessHang() bool {
+	// CPU 满载、内存占用等场景需要异步执行
+	hangActions := map[string]bool{
+		"fullload": true, // cpu fullload
+		"memload":  true, // memory fill
+	}
+	return hangActions[r.Action]
 }
 
 // generateUID 生成实验 UID
